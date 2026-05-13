@@ -1,27 +1,41 @@
-LOG_DIR="./logs"
-MODE="normal"
-PARAMS=()
+#!/bin/bash
+
+ 
+# ProcessGuard — Point d'entrée principal
+# Chemin de base du script (absolu, même si appelé depuis ailleurs)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Import des modules 
+
+source "$SCRIPT_DIR/modules/log.sh"
+source "$SCRIPT_DIR/modules/error.sh"
+source "$SCRIPT_DIR/modules/process.sh"
+source "$SCRIPT_DIR/modules/monitoring.sh"
+
+# Variables globales      
+
 OPTION=""
+PARAMS=()
+# Parsing des options
 
 parse_options() {
-    # Vérifier qu'au moins une option est donnée
+
     if [[ $# -lt 1 ]]; then
-        echo "Error: no option provided"
+        echo "Error: no option provided. Use --help for usage." >&2
         exit 1
     fi
 
     OPTION="$1"
     shift
-
     PARAMS=("$@")
-    
+
     if [[ "$OPTION" != -* ]]; then
-        echo "Erreur : option invalide"
+        echo "Erreur : option invalide — toute option doit commencer par '-' ou '--'" >&2
         exit 1
     fi
 
-    # Vérifier s'il y a trop d'options (cas interdit)
-    OPTIONS_COUNT=0
+    # Vérifier qu'il n'y a pas plusieurs options principales
+    local OPTIONS_COUNT=0
     for arg in "$OPTION" "$@"; do
         if [[ "$arg" == -* ]]; then
             ((OPTIONS_COUNT++))
@@ -29,20 +43,25 @@ parse_options() {
     done
 
     if [[ $OPTIONS_COUNT -gt 1 ]]; then
-        echo "Error: only one option allowed at a time"
+        echo "Error: une seule option principale est autorisée par exécution" >&2
         exit 1
     fi
 }
 
+# Vérification des permissions 
+
 check_permissions() {
 
-    if [[ "$OPTION" == "-r" ]]; then
-        if [[ "$EUID" -ne 0 ]]; then
-            echo "Error: -r (restore) requires administrator privileges"
-            exit 1
-        fi
-    fi
+    case "$OPTION" in
+        -r|--restore|--archive-logs|--rotate-logs|--clear-logs)
+            if [[ "$EUID" -ne 0 ]]; then
+                handle_error "L'option '$OPTION' nécessite des privilèges administrateur (root)" 103
+            fi
+            ;;
+    esac
 }
+
+# Aide
 
 show_help() {
 cat << EOF
@@ -63,197 +82,304 @@ UTILISATION
     ./processguard.sh [option] [paramètres]
 
 
-            * OPTIONS UTILISATEUR *
-
--h, --help
-    Affiche cette aide
-    Paramètre : aucun
-
--f
-    Exécution via fork (création de processus fils)
-    Paramètre : PID ou liste de tâches
-
--t
-    Exécution via thread (arrière-plan)
-    Paramètre : PID ou nom de processus
-
--s
-    Exécution dans un sous-shell isolé
-    Paramètre : optionnel
-
--l, --config-log
-    Définit le répertoire de stockage des logs
-    Paramètre : chemin du dossier
-
--r, --restore
-    Réinitialise la configuration par défaut
-    Paramètre : aucun
-    Note : nécessite des privilèges administrateur
-
---mode
-    Change le mode du système
-    Paramètre : normal | safe | strict | debug
-
-
             * GESTION DES PROCESSUS *
 
---list
+--list [sort] [limit] [user]
     Affiche la liste des processus actifs
+    sort : cpu | mem | pid
+    limit : nombre max de résultats
+    user  : filtrer par utilisateur
 
---search
+--search <type> <value>
     Recherche un processus spécifique
-    Paramètre : nom ou PID
+    type : name | pid | user
 
---kill
+--kill <pid> [mode]
     Termine un processus
-    Paramètre : PID
+    mode : normal (défaut) | force
 
---detect-heavy
+--stop <pid>
+    Suspend un processus (SIGSTOP)
+
+--resume <pid>
+    Reprend un processus suspendu (SIGCONT)
+
+--info <pid>
+    Affiche les informations d'un processus
+
+--detect-heavy [cpu_seuil] [mem_seuil] [limit]
     Détecte les processus consommant beaucoup de ressources
+    Défaut : cpu=50, mem=50
 
 
             * MONITORING SYSTÈME *
 
 --monitor
-    Active la surveillance système
+    Active la surveillance système en temps réel (boucle)
 
---watch
-    Suivi du système en temps réel
+--background-monitor
+    Lance la surveillance en arrière-plan
 
---unmonitor
-    Désactive la surveillance
+--monitor-local [interval] [duration]
+    Surveille les processus locaux
+    interval : secondes entre les mises à jour (défaut: 2)
+    duration : nombre de cycles (défaut: 10)
 
 
             * GESTION DES LOGS *
 
---log-info
+--log-info <message>
     Ajoute un message d'information dans les logs
-    Paramètre : message
 
---log-error
+--log-warning <message>
+    Ajoute un avertissement dans les logs
+
+--log-error <message>
     Ajoute un message d'erreur dans les logs
-    Paramètre : message
 
---archive-log
-    Archive les fichiers de logs
+--rotate-logs
+    Effectue une rotation des logs (root requis)
 
---view-log
-    Affiche les logs
+--archive-logs [date]
+    Archive les logs par date (root requis)
 
+--clear-logs [jours]
+    Supprime les anciens logs (root requis)
 
-            * RÈGLES GÉNÉRALES *
-
-- Une seule option principale est autorisée par exécution
-- Certains paramètres sont obligatoires selon l'option
-- Certaines actions nécessitent des droits administrateur
-- Toutes les actions passent par un contrôle de sécurité automatique
+--export-logs <destination> [filtre]
+    Exporte les logs vers un fichier
 
 
-* EXEMPLES *
+            * AUTRES OPTIONS *
 
-./processguard.sh -h
+-h, --help
+    Affiche cette aide
+
+-r, --restore
+    Réinitialise la configuration par défaut (root requis)
+
+-f <option> [params]
+    Exécution via fork (processus fils)
+
+-t <option> [params]
+    Exécution via thread (arrière-plan)
+
+-s <option> [params]
+    Exécution dans un sous-shell isolé
+
+
+            * EXEMPLES *
+
 ./processguard.sh --list
+./processguard.sh --list cpu 10
+./processguard.sh --search name bash
 ./processguard.sh --kill 1234
+./processguard.sh --kill 1234 force
+./processguard.sh --detect-heavy 70 60
 ./processguard.sh --monitor
-./processguard.sh --mode safe
-./processguard.sh --config-log ./logs
-./processguard.sh -f 1234
+./processguard.sh --log-info "démarrage système"
 
 EOF
 }
 
+# Modes d'exécution 
+
 handle_fork() {
-
-    echo "Execution en mode fork..."
-
+    log_info "Exécution en mode fork..."
     (
-        echo "Processus fils cree avec PID : $$"
+        log_info "Processus fils créé avec PID : $$"
         dispatch_action
     )
 }
 
 handle_thread() {
-
-    echo "Execution en mode thread (background)..."
+    log_info "Exécution en mode thread (background)..."
     dispatch_action &
     wait
 }
 
 handle_subshell() {
-
-    echo "Execution dans un sous-shell..."
-
+    log_info "Exécution dans un sous-shell..."
     (
         dispatch_action
     )
 }
 
-execute_with_mode() {
+ 
+# Restauration des défauts 
+
+restore_defaults() {
+
+    log_info "Restauration du système ProcessGuard"
+
+    if [[ ! -d "$LOG_DIR" ]]; then
+        mkdir -p "$LOG_DIR"
+        log_info "Dossier logs créé : $LOG_DIR"
+    fi
+
+    log_info "Système restauré avec succès. Logs : $LOG_DIR"
+    echo "Système restauré avec succès."
+}
+
+# Dispatch principal 
+
+dispatch_action() {
 
     case "$OPTION" in
+
+        # ---- Processus ----
+
+        --list)
+            list_processes "${PARAMS[0]}" "${PARAMS[1]}" "${PARAMS[2]}"
+            ;;
+
+        --search)
+            if [[ ${#PARAMS[@]} -ne 2 ]]; then
+                handle_error "Usage: --search <type> <value>  (type: name|pid|user)" 101
+            fi
+            search_process "${PARAMS[0]}" "${PARAMS[1]}"
+            ;;
+
+        --kill)
+            if [[ ${#PARAMS[@]} -lt 1 ]]; then
+                handle_error "Usage: --kill <pid> [mode]  (mode: normal|force)" 101
+            fi
+            kill_process "${PARAMS[0]}" "${PARAMS[1]}"
+            ;;
+
+        --stop)
+            if [[ ${#PARAMS[@]} -ne 1 ]]; then
+                handle_error "Usage: --stop <pid>" 101
+            fi
+            stop_process "${PARAMS[0]}"
+            ;;
+
+        --resume)
+            if [[ ${#PARAMS[@]} -ne 1 ]]; then
+                handle_error "Usage: --resume <pid>" 101
+            fi
+            resume_process "${PARAMS[0]}"
+            ;;
+
+        --info)
+            if [[ ${#PARAMS[@]} -ne 1 ]]; then
+                handle_error "Usage: --info <pid>" 101
+            fi
+            get_process_info "${PARAMS[0]}"
+            ;;
+
+        --detect-heavy)
+            detect_heavy_processes "${PARAMS[0]}" "${PARAMS[1]}" "${PARAMS[2]}"
+            ;;
+
+        # ---- Monitoring ----
+
+        --monitor)
+            monitor_system
+            ;;
+
+        --background-monitor)
+            start_background_monitor
+            ;;
+
+        --monitor-local)
+            monitor_local_processes "${PARAMS[0]}" "${PARAMS[1]}"
+            ;;
+
+        # ---- Logs ----
+
+        --log-info)
+            if [[ ${#PARAMS[@]} -lt 1 ]]; then
+                handle_error "Usage: --log-info <message>" 101
+            fi
+            log_info "${PARAMS[*]}"
+            ;;
+
+        --log-warning)
+            if [[ ${#PARAMS[@]} -lt 1 ]]; then
+                handle_error "Usage: --log-warning <message>" 101
+            fi
+            log_warning "${PARAMS[*]}"
+            ;;
+
+        --log-error)
+            if [[ ${#PARAMS[@]} -lt 1 ]]; then
+                handle_error "Usage: --log-error <message>" 101
+            fi
+            log_error "${PARAMS[*]}"
+            ;;
+
+        --rotate-logs)
+            rotate_logs
+            ;;
+
+        --archive-logs)
+            archive_logs_by_date "${PARAMS[0]}"
+            ;;
+
+        --clear-logs)
+            clear_old_logs "${PARAMS[0]}"
+            ;;
+
+        --export-logs)
+            if [[ ${#PARAMS[@]} -lt 1 ]]; then
+                handle_error "Usage: --export-logs <destination> [filtre]" 101
+            fi
+            export_logs "${PARAMS[0]}" "${PARAMS[1]}"
+            ;;
+
+        # ---- Modes d'exécution ----
+
         -f)
+            OPTION="${PARAMS[0]}"
+            PARAMS=("${PARAMS[@]:1}")
             handle_fork
             ;;
+
         -t)
+            OPTION="${PARAMS[0]}"
+            PARAMS=("${PARAMS[@]:1}")
             handle_thread
             ;;
+
         -s)
+            OPTION="${PARAMS[0]}"
+            PARAMS=("${PARAMS[@]:1}")
             handle_subshell
             ;;
+
+        # ---- Autres ----
+
+        -h|--help)
+            show_help
+            ;;
+
+        -r|--restore)
+            restore_defaults
+            ;;
+
         *)
-            dispatch_action
+            handle_error "Option inconnue : '$OPTION'. Utilisez --help pour l'aide." 100
             ;;
     esac
 }
 
-restore_defaults() {
+# Fonction principale 
 
-    echo " RESTAURATION SYSTEME PROCESSGUARD "
+main() {
+
+    parse_options "$@"
+
+    init_log
+
+    log_info "ProcessGuard démarré — option: $OPTION | params: ${PARAMS[*]}"
+
     check_permissions
-    if [[ ! -d "./logs" ]]; then
-        mkdir -p ./logs
-        echo "Dossier logs cree."
-    fi
 
-    if [[ ! -d "./config" ]]; then
-        mkdir -p ./config
-        echo "Dossier config cree."
-    fi
-
-    rm -f ./config/temp.conf
-    cat > ./config/default.conf << EOF
-            MODE=normal
-            LOG_DIR=./logs
-            SECURITY_LEVEL=medium
-EOF
-
-    MODE="normal"
-    LOG_DIR="./logs"
-
-    echo "Systeme restaure avec succes."
-    echo "Mode : $MODE"
-    echo "Logs : $LOG_DIR"
+    dispatch_action
 }
 
-archive_logs() {
-
-    echo "     ARCHIVAGE DES LOGS     "
-
-    if [[ ! -d "$LOG_DIR" ]]; then
-        echo "Erreur: dossier logs introuvable"
-        exit 1
-    fi
-
-    ARCHIVE_NAME="logs_archive_$(date +%Y%m%d_%H%M%S).tar.gz"
-
-    tar -czf "$ARCHIVE_NAME" "$LOG_DIR"
-
-    if [[ $? -eq 0 ]]; then #? c'est le résultat de la dernière commande , 0 vaut le succès.
-        echo "Logs archivés avec succès : $ARCHIVE_NAME"
-    else
-        echo "Erreur lors de l'archivage des logs"
-        exit 1
-    fi
-}
+# Point d'entrée unique
 
 
+main "$@"
